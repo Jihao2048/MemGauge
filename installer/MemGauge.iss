@@ -1,10 +1,10 @@
-; 内存挂件（MemGauge）安装包脚本
+﻿; 内存挂件（MemGauge）安装包脚本
 ; 用 Inno Setup 7 编译：ISCC.exe MemGauge.iss
 ; 生成物：installer\Output\MemGauge-<版本>-setup.exe
 
 #define AppName "内存挂件"
 #define AppNameEn "MemGauge"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppPublisher "Jihao2048"
 #define AppUrl "https://github.com/Jihao2048/MemGauge"
 #define AppExe "MemGauge.exe"
