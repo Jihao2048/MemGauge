@@ -4,7 +4,7 @@
 
 #define AppName "内存挂件"
 #define AppNameEn "MemGauge"
-#define AppVersion "1.0.1"
+#define AppVersion "1.0.2"
 #define AppPublisher "Jihao2048"
 #define AppUrl "https://github.com/Jihao2048/MemGauge"
 #define AppExe "MemGauge.exe"

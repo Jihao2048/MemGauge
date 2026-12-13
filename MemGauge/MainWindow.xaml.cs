@@ -197,6 +197,7 @@ public partial class MainWindow : Window
     private bool _backdropDark;
     private bool _backdropKnown;
     private DateTime _lastSample = DateTime.MinValue;
+    private bool _samplingBackdrop;
 
     private bool IsDarkEffective => _settings.Theme switch
     {
@@ -210,9 +211,14 @@ public partial class MainWindow : Window
     /// 采样挂件四周的屏幕像素，判断"底下"是深色还是浅色。
     /// 直接 GetPixel 读屏幕 DC —— 窗口只有那一小块，往外留 12~30px 就避开了自己。
     /// </summary>
+    /// <summary>
+    /// 采样挂件四周的屏幕像素，判断"底下"是深色还是浅色。
+    /// 取点必须放到后台线程：GetPixel 每次都从 DWM 读回像素，几百次串在 UI 线程上会把动画顶住。
+    /// </summary>
     private void SampleBackdrop(bool force = false)
     {
         if (_settings.Theme != AppTheme.Auto) return;
+        if (_samplingBackdrop) return;
         if (!force && (DateTime.UtcNow - _lastSample).TotalMilliseconds < 2500) return;
         _lastSample = DateTime.UtcNow;
 
@@ -220,13 +226,33 @@ public partial class MainWindow : Window
         if (handle == IntPtr.Zero) return;
         if (!NativeMethods.GetWindowRect(handle, out var rect)) return;
 
+        var left = rect.Left;
+        var top = rect.Top;
+        var right = rect.Right;
+        var bottom = rect.Bottom;
+
+        _samplingBackdrop = true;
+        Task.Run(() =>
+        {
+            var average = MeasureBackdrop(left, top, right, bottom);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _samplingBackdrop = false;
+                if (average > 0) ApplyBackdrop(average);
+            }), DispatcherPriority.Background);
+        });
+    }
+
+    /// <summary>在后台线程取 24 个点，返回平均亮度（0~255），取不到返回 -1。</summary>
+    private static double MeasureBackdrop(int left, int top, int right, int bottom)
+    {
         var hdc = NativeMethods.GetDC(IntPtr.Zero);
-        if (hdc == IntPtr.Zero) return;
+        if (hdc == IntPtr.Zero) return -1;
 
         long sum = 0;
         var count = 0;
 
-        void Accumulate(int x, int y)
+        void Probe(int x, int y)
         {
             var px = NativeMethods.GetPixel(hdc, x, y);
             if (px == 0xFFFFFFFF) return;   // 屏幕外 / 取不到
@@ -240,18 +266,20 @@ public partial class MainWindow : Window
 
         try
         {
-            for (var inset = 12; inset <= 30; inset += 6)
+            foreach (var inset in new[] { 14, 22, 30 })
             {
-                for (var y = rect.Top + 6; y < rect.Bottom - 6; y += 8)
+                for (var i = 1; i <= 3; i++)
                 {
-                    Accumulate(rect.Left - inset, y);
-                    Accumulate(rect.Right + inset, y);
+                    var fy = top + i * (bottom - top) / 4;
+                    Probe(left - inset, fy);
+                    Probe(right + inset, fy);
                 }
 
-                for (var x = rect.Left + 6; x < rect.Right - 6; x += 8)
+                for (var i = 1; i <= 3; i++)
                 {
-                    Accumulate(x, rect.Top - inset);
-                    Accumulate(x, rect.Bottom + inset);
+                    var fx = left + i * (right - left) / 4;
+                    Probe(fx, top - inset);
+                    Probe(fx, bottom + inset);
                 }
             }
         }
@@ -260,12 +288,12 @@ public partial class MainWindow : Window
             NativeMethods.ReleaseDC(IntPtr.Zero, hdc);
         }
 
-        if (count == 0) return;
+        return count == 0 ? -1 : sum / (double)count;
+    }
 
-        var average = sum / (double)count;   // 0~255 亮度
-
-
-        // 中间区间保持原判断，免得背景是一张渐变图时来回闪
+    /// <summary>带滞回地判定深/浅，避免背景有渐变时来回闪。</summary>
+    private void ApplyBackdrop(double average)
+    {
         var dark = !_backdropKnown
             ? average < 128
             : average < 110 ? true
@@ -462,6 +490,33 @@ public partial class MainWindow : Window
     /// 不能用 BeginAnimation：窗口尺寸改动会把 HWND 的 WM_SIZE 写回 Width/Height，
     /// 动画值会被抹掉（宽度变了、高度没变）。只能自己按时间插值。
     /// </summary>
+    /// <summary>
+    /// 动画收尾时把可见性摆正：动画一旦被中途打断（拖动、采样、系统卡顿），
+    /// 会留下"细条里嵌着半个环"这种残影，这里兜底。
+    /// </summary>
+    private void SettleLayout()
+    {
+        if (_collapsed)
+        {
+            var vertical = BarIsVertical;
+            RingHost.Visibility = Visibility.Collapsed;
+            Bar.Visibility = Visibility.Visible;
+            Bar.Opacity = 1;
+            Bar.Width = vertical ? BarThickness : BarLength;
+            Bar.Height = vertical ? BarLength : BarThickness;
+            UpdateBarFill();
+        }
+        else
+        {
+            Bar.BeginAnimation(OpacityProperty, null);
+            Bar.Opacity = 0;
+            Bar.Visibility = Visibility.Collapsed;
+            RingHost.Visibility = Visibility.Visible;
+        }
+
+        Root.InvalidateVisual();
+    }
+
     private void AnimateBounds(double width, double height, double left, double top)
     {
         _boundsTimer?.Stop();
@@ -503,6 +558,7 @@ public partial class MainWindow : Window
             SetCurrentValue(HeightProperty, height);
             SetCurrentValue(LeftProperty, left);
             SetCurrentValue(TopProperty, top);
+            SettleLayout();
         };
 
         timer.Start();
