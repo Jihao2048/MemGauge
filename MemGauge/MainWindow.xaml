@@ -21,7 +21,7 @@
                 <MenuItem x:Name="MenuTopmost" Header="始终置顶" IsCheckable="True" Click="MenuTopmost_Click" />
                 <Separator />
                 <MenuItem x:Name="MenuNotify" Header="释放后用系统通知" IsCheckable="True" Click="MenuNotify_Click" />
-                <MenuItem x:Name="MenuFollow" Header="跟随系统外观" IsCheckable="True" Click="MenuFollow_Click" />
+                <MenuItem x:Name="MenuFollow" Header="跟随背景颜色" IsCheckable="True" Click="MenuFollow_Click" />
                 <MenuItem x:Name="MenuDark" Header="深色外观" IsCheckable="True" Click="MenuDark_Click" />
                 <MenuItem x:Name="MenuAutoStart" Header="开机自启" IsCheckable="True" Click="MenuAutoStart_Click" />
                 <Separator />

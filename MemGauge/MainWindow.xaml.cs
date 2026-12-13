@@ -144,22 +144,8 @@ public partial class MainWindow : Window
         else
             _dock = DockSide.None;
 
+        SampleBackdrop(force: true);
         _startupTimer.Start();
-    }
-
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        if (PresentationSource.FromVisual(this) is HwndSource source)
-            source.AddHook(WndProc);
-    }
-
-    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        const int WM_SETTINGCHANGE = 0x001A;
-        if (msg == WM_SETTINGCHANGE && _settings.Theme == AppTheme.Auto)
-            Dispatcher.BeginInvoke(new Action(ApplyTheme), DispatcherPriority.Background);
-        return IntPtr.Zero;
     }
 
     private void PlayEntrance()
@@ -208,12 +194,90 @@ public partial class MainWindow : Window
         return brush;
     }
 
+    private bool _backdropDark;
+    private bool _backdropKnown;
+    private DateTime _lastSample = DateTime.MinValue;
+
     private bool IsDarkEffective => _settings.Theme switch
     {
         AppTheme.Dark => true,
         AppTheme.Light => false,
-        _ => !SystemTheme.IsLight
+        // 跟随背景：采样失败时退回系统设置，至少不会白字压白底
+        _ => _backdropKnown ? _backdropDark : !SystemTheme.IsLight
     };
+
+    /// <summary>
+    /// 采样挂件四周的屏幕像素，判断"底下"是深色还是浅色。
+    /// 直接 GetPixel 读屏幕 DC —— 窗口只有那一小块，往外留 12~30px 就避开了自己。
+    /// </summary>
+    private void SampleBackdrop(bool force = false)
+    {
+        if (_settings.Theme != AppTheme.Auto) return;
+        if (!force && (DateTime.UtcNow - _lastSample).TotalMilliseconds < 2500) return;
+        _lastSample = DateTime.UtcNow;
+
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        if (!NativeMethods.GetWindowRect(handle, out var rect)) return;
+
+        var hdc = NativeMethods.GetDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return;
+
+        long sum = 0;
+        var count = 0;
+
+        void Accumulate(int x, int y)
+        {
+            var px = NativeMethods.GetPixel(hdc, x, y);
+            if (px == 0xFFFFFFFF) return;   // 屏幕外 / 取不到
+
+            var r = px & 0xFF;
+            var g = (px >> 8) & 0xFF;
+            var b = (px >> 16) & 0xFF;
+            sum += (long)(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            count++;
+        }
+
+        try
+        {
+            for (var inset = 12; inset <= 30; inset += 6)
+            {
+                for (var y = rect.Top + 6; y < rect.Bottom - 6; y += 8)
+                {
+                    Accumulate(rect.Left - inset, y);
+                    Accumulate(rect.Right + inset, y);
+                }
+
+                for (var x = rect.Left + 6; x < rect.Right - 6; x += 8)
+                {
+                    Accumulate(x, rect.Top - inset);
+                    Accumulate(x, rect.Bottom + inset);
+                }
+            }
+        }
+        finally
+        {
+            NativeMethods.ReleaseDC(IntPtr.Zero, hdc);
+        }
+
+        if (count == 0) return;
+
+        var average = sum / (double)count;   // 0~255 亮度
+
+
+        // 中间区间保持原判断，免得背景是一张渐变图时来回闪
+        var dark = !_backdropKnown
+            ? average < 128
+            : average < 110 ? true
+            : average > 145 ? false
+            : _backdropDark;
+
+        if (_backdropKnown && dark == _backdropDark) return;
+
+        _backdropDark = dark;
+        _backdropKnown = true;
+        ApplyTheme();
+    }
 
     private void ApplyTheme()
     {
@@ -626,6 +690,7 @@ public partial class MainWindow : Window
         {
             SnapToNearestEdge();
             SaveState();
+            SampleBackdrop(force: true);
         }
         else
         {
@@ -685,6 +750,8 @@ public partial class MainWindow : Window
 
     private void RefreshLive()
     {
+        SampleBackdrop();
+
         var snapshot = MemorySnapshot.Capture();
 
         // 定时器如果被意外停掉（休眠恢复、被别处 Stop 等），这里顺手拉起来
